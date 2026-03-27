@@ -26,7 +26,9 @@ TEMP_CUT_TRANSCRIPT = Path(r"downloads/video_720p/.temp_cut.transcript.txt")
 TEMP_INTRO_AUDIO = Path(r"downloads/audio/.temp_intro_tts.mp3")
 INTRO_FREEZE_SECONDS = 2.5
 OVERLAY_ICON = Path(r"icon\podcast.png")
-OVERLAY_TEXT = "PODCAST"  # tag text shown next to icon at top of video
+OVERLAY_TEXT = "SUMBER"  # tag text shown next to icon at top of video
+OVERLAY_SECOND_TEXT = "RADITYA DIKA"  # tag text shown next to icon at top of video
+OVERLAY_TOP_MARGIN = 56  # increase/decrease this to move top tag down/up
 
 
 def parse_first_segment(text: str) -> tuple[str, str, str]:
@@ -272,7 +274,7 @@ def main() -> None:
     # 3) Add a short frozen intro, delay audio to match, then burn captions.
     subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
 
-    subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+    subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BackColour=&H000050C8"
     
     video_filter = (
         "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)/2:(ih-oh)/2,"
@@ -311,14 +313,31 @@ def main() -> None:
     # Build filter_complex
     fc = []
     if icon_idx is not None:
-        escaped_text = OVERLAY_TEXT.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
-        fc.append(f"[0:v]{video_filter}[_vsub]")
-        fc.append(f"[{icon_idx}:v]scale=70:70[_icon]")
-        fc.append(
-            f"[_vsub][_icon]overlay=20:20,"
-            f"drawtext=text='{escaped_text}':fontsize=30:fontcolor=white"
-            f":x=100:y=30:borderw=3:bordercolor=black[vout]"
+        escaped_text_top = (
+            OVERLAY_TEXT.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace(":", "\\:")
         )
+        escaped_text_bottom = (
+            OVERLAY_SECOND_TEXT.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace(":", "\\:")
+        )
+        fc.append(f"[0:v]{video_filter}[_vsub]")
+        # // Scale the icon to a reasonable size (e.g., 170x170) and label it as _icon.
+        fc.append(f"[{icon_idx}:v]scale=170:170[_icon]")
+        overlay_chain = (
+            f"[_vsub][_icon]overlay=20:{OVERLAY_TOP_MARGIN},"
+            f"drawtext=text='{escaped_text_top}':fontsize=56:fontcolor=white"
+            f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
+        )
+        if OVERLAY_SECOND_TEXT.strip():
+            overlay_chain += (
+                f",drawtext=text='{escaped_text_bottom}':fontsize=56:fontcolor=white"
+                f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 56}:borderw=3:bordercolor=black"
+            )
+        overlay_chain += "[vout]"
+        fc.append(overlay_chain)
     else:
         fc.append(f"[0:v]{video_filter}[vout]")
 
