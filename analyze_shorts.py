@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""
+Analyze transcript and find top moments for short-form video content.
+Uses caption_intro.py to generate highlight text for each moment.
+"""
+
+import re
+import json
+import os
+from pathlib import Path
+from typing import NamedTuple
+from urllib import error, request
+
+# Import functions from caption_intro
+from caption_intro import compact_hook_text, generate_highlight_text
+
+# Configuration
+TOP_N_MOMENTS = 5  # Number of top moments to extract
+HOOK_MAX_WORDS = 10  # Keep hooks concise but still contextual
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2:2.5")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
+OLLAMA_TIMEOUT_SECONDS = 45
+
+
+class VideoMoment(NamedTuple):
+    """Represents a video moment."""
+    start_time: str
+    end_time: str
+    text: str
+    highlight: str
+    duration_sec: float
+
+
+def _contextual_fallback_hook(text: str, max_words: int) -> str:
+    """Create a short, contextual fallback hook when AI output is too raw."""
+    text_lower = text.lower()
+
+    comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak"]
+    comedy_hits = sum(len(re.findall(rf"\b{re.escape(term)}\b", text_lower)) for term in comedy_terms)
+    if comedy_hits >= 2 or re.search(r"\b(ha){2,}\b|\bwkwk+\b|\bawokwok\b", text_lower):
+        return compact_hook_text("Lucu itu skill yang dibangun, bukan sekadar bakat.", max_words=max_words)
+    if "uang" in text_lower and "nilai" in text_lower:
+        return compact_hook_text("Uang cuma efek samping saat nilai diri naik.", max_words=max_words)
+    if any(term in text_lower for term in ["passion", "perjalanan", "magnum opus", "masterpiece"]):
+        return compact_hook_text("Ini alasan mengejar passion terasa sepadan.", max_words=max_words)
+    if "bangga" in text_lower and any(term in text_lower for term in ["bahagia", "kebahagiaan", "senang"]):
+        return compact_hook_text("Bahagia muncul saat proses bikin kita bangga.", max_words=max_words)
+    if any(term in text_lower for term in ["bahagia", "kebahagiaan", "senang"]):
+        return compact_hook_text("Bukan soal hasil, ini sumber bahagia yang sering dilupa.", max_words=max_words)
+
+    first_sentence = re.split(r"[.!?]", text.strip(), maxsplit=1)[0]
+    first_sentence = compact_hook_text(first_sentence, max_words=max_words)
+    if first_sentence:
+        return first_sentence
+    return compact_hook_text("Bagian ini bisa mengubah cara pandangmu.", max_words=max_words)
+
+
+def _refine_hook(raw_hook: str, source_text: str, max_words: int) -> str:
+    """Keep hooks concise and avoid plain transcript copies."""
+    candidate = compact_hook_text(raw_hook, max_words=max_words)
+    if not candidate:
+        return _contextual_fallback_hook(source_text, max_words)
+
+    source_prefix = compact_hook_text(source_text, max_words=max_words)
+    if candidate.lower() == source_prefix.lower():
+        return _contextual_fallback_hook(source_text, max_words)
+
+    source_lower = source_text.lower()
+    candidate_lower = candidate.lower()
+
+    comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak"]
+    comedy_hits = sum(len(re.findall(rf"\b{re.escape(term)}\b", source_lower)) for term in comedy_terms)
+    if comedy_hits >= 2 and not any(term in candidate_lower for term in comedy_terms):
+        return compact_hook_text("Lucu itu skill yang dibangun, bukan sekadar bakat.", max_words=max_words)
+
+    if "uang" in source_lower and "nilai" in source_lower and not ("uang" in candidate_lower or "nilai" in candidate_lower):
+        return compact_hook_text("Uang cuma efek samping saat nilai diri naik.", max_words=max_words)
+
+    passion_terms = ["passion", "perjalanan", "magnum opus", "masterpiece"]
+    if any(term in source_lower for term in passion_terms) and not any(term in candidate_lower for term in passion_terms):
+        return compact_hook_text("Ini alasan mengejar passion terasa sepadan.", max_words=max_words)
+
+    return candidate
+
+
+def parse_timestamp(ts: str) -> float:
+    """Convert HH:MM:SS.mmm to seconds."""
+    parts = ts.replace("[", "").replace("]", "").split(":")
+    hours = int(parts[0])
+    minutes = int(parts[1])
+    secs_ms = parts[2].split(".")
+    seconds = int(secs_ms[0])
+    millis = int(secs_ms[1]) if len(secs_ms) > 1 else 0
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def extract_segments(transcript_file: str) -> list[tuple[str, str, str]]:
+    """Extract timestamped segments from transcript file."""
+    with open(transcript_file, "r", encoding="utf-8") as f:
+        content = f.read()
+    
+    # Find section with timestamped transcripts
+    match = re.search(r"--- Timestamped Transcript ---\n(.+?)\n--- Word", content, re.DOTALL)
+    if not match:
+        raise ValueError("Could not find timestamped transcript section")
+    
+    transcript_section = match.group(1)
+    segments = []
+    
+    # Pattern: [HH:MM:SS.mmm -> HH:MM:SS.mmm] Text
+    pattern = r"\[(\d{2}:\d{2}:\d{2}\.\d{3}) -> (\d{2}:\d{2}:\d{2}\.\d{3})\] ([^\n]+)(?=\nCut)"
+    matches = re.finditer(pattern, transcript_section)
+    
+    for match in matches:
+        start, end, text = match.groups()
+        # Clean up text (remove extra whitespace)
+        text = " ".join(text.split())
+        segments.append((start, end, text))
+    
+    return segments
+
+
+def _heuristic_score_moment(text: str) -> float:
+    """
+    Score a moment for short-form appeal.
+    Look for keywords that indicate hook-worthy content.
+    """
+    hooks = [
+        "gagal lebih baik",
+        "kebahagiaan",
+        "bangga",
+        "senang",
+        "bahagia",
+        "passion",
+        "terapi",
+        "value",
+        "jago",
+        "masterpiece",
+        "magnum opus",
+        "dorongan",
+        "perjalanan",
+        "success",
+        "gua",
+        "gue",
+        "lucu",
+        "komedi",
+        "humor",
+        "kocak",
+        "ngakak",
+        "ketawa",
+    ]
+    comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak", "ketawa", "joke", "jokes", "receh"]
+    
+    text_lower = text.lower()
+    score = 0.0
+    
+    # Count hook keywords
+    keyword_count = sum(1 for hook in hooks if hook in text_lower)
+    score += keyword_count * 2.0
+    
+    # Length scoring (15-30 seconds is ideal for reels)
+    length_words = len(text.split())
+    if 30 <= length_words <= 80:
+        score += 2.0
+    elif 20 <= length_words <= 100:
+        score += 1.0
+    
+    # Check for storytelling elements (transitions, examples)
+    if "terus" in text_lower or "jadi" in text_lower:
+        score += 1.5
+    
+    # Emotional language
+    if "begini" in text_lower or "gitu" in text_lower or "gak" in text_lower:
+        score += 1.0
+
+    # Comedy / funny signal boost
+    comedy_count = sum(1 for term in comedy_terms if term in text_lower)
+    score += min(3.0, comedy_count * 1.5)
+    if re.search(r"\b(ha){2,}\b|\bwkwk+\b|\bawokwok\b", text_lower):
+        score += 1.5
+    
+    return score
+
+
+def score_moment(text: str) -> float:
+    """
+    Score a moment for short-form appeal using Ollama.
+    Falls back to heuristic scoring if the model is unavailable.
+    """
+    prompt = (
+        "Kamu menilai seberapa layak sebuah potongan transcript jadi short video. "
+        "Beri skor numerik 0 sampai 10 saja (boleh desimal), tanpa kata lain.\n\n"
+        "Kriteria utama: hook kuat, emosi, storytelling, relevansi, mudah dipahami cepat, "
+        "dan nilai plus jika ada unsur comedy/lucu.\n\n"
+        f"Transcript:\n{text[:1800]}"
+    )
+    payload = {
+        "model": OLLAMA_MODEL,
+        "prompt": prompt,
+        "stream": False,
+    }
+
+    try:
+        response = request.urlopen(
+            request.Request(
+                OLLAMA_URL,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            ),
+            timeout=OLLAMA_TIMEOUT_SECONDS,
+        )
+        with response:
+            data = json.loads(response.read().decode("utf-8"))
+        if data.get("error"):
+            raise ValueError(data["error"])
+
+        raw = (data.get("response") or "").strip().replace(",", ".")
+        match = re.search(r"-?\d+(?:\.\d+)?", raw)
+        if not match:
+            raise ValueError(f"Invalid score response: {raw}")
+
+        score = float(match.group(0))
+        return max(0.0, min(10.0, score))
+    except (OSError, ValueError, json.JSONDecodeError, error.URLError):
+        return _heuristic_score_moment(text)
+
+
+def find_best_moments(segments: list[tuple[str, str, str]], top_n: int = TOP_N_MOMENTS) -> list[VideoMoment]:
+    """Find top N moments based on short-form appeal scoring."""
+    moments = []
+    
+    for start, end, text in segments:
+        score = score_moment(text)
+        duration = parse_timestamp(end) - parse_timestamp(start)
+        
+        if 15 <= duration <= 35:  # Ideal short length
+            moments.append({
+                "start": start,
+                "end": end,
+                "text": text,
+                "score": score,
+                "duration": duration,
+            })
+    
+    # Sort by score (descending)
+    moments.sort(key=lambda m: m["score"], reverse=True)
+    
+    # Create VideoMoment objects with generated highlights
+    best_moments = []
+    for i, moment in enumerate(moments[:top_n]):
+        try:
+            # Try to generate AI highlight text
+            raw_hook = generate_highlight_text(
+                moment["text"],
+                moment["text"],
+                max_words=HOOK_MAX_WORDS,
+            )
+            highlight = _refine_hook(raw_hook, moment["text"], HOOK_MAX_WORDS)
+        except Exception as e:
+            # Fallback to concise natural-case text with the same limit
+            print(f"⚠ Highlight generation failed for moment {i+1}: {e}")
+            highlight = _contextual_fallback_hook(moment["text"], HOOK_MAX_WORDS)
+        
+        best_moments.append(VideoMoment(
+            start_time=moment["start"],
+            end_time=moment["end"],
+            text=moment["text"],
+            highlight=highlight,
+            duration_sec=moment["duration"],
+        ))
+    
+    return best_moments
+
+
+def print_results(moments: list[VideoMoment]):
+    """Format and print results nicely."""
+    print("\n" + "="*80)
+    print(f"🎬 TOP {len(moments)} MOMENTS UNTUK SHORT-FORM VIDEO")
+    print("="*80)
+    
+    for i, moment in enumerate(moments, 1):
+        print(f"\n[{i}] ⏱️  {moment.start_time} → {moment.end_time} ({moment.duration_sec:.1f}s)")
+        print(f"   📝 Text:\n   {moment.text[:150]}...")
+        print(f"   ✨ Highlight Hook: {moment.highlight}")
+        print(f"   🎞️  FFmpeg cut:\n   ffmpeg -i input.mp4 -ss {moment.start_time} -to {moment.end_time} -c copy clip_{i}.mp4")
+        print("-" * 80)
+
+
+if __name__ == "__main__":
+    import sys
+    
+    # Default to temp_transcript.txt if it exists, otherwise use the sample file
+    transcript_file = "temp_transcript.txt"
+    if not Path(transcript_file).exists():
+        transcript_file = r"downloads\audio\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].transcript.txt"
+    
+    if len(sys.argv) > 1:
+        transcript_file = sys.argv[1]
+    
+    try:
+        if not Path(transcript_file).exists():
+            print(f"❌ Error: Transcript file not found: {transcript_file}")
+            print(f"\n📌 Please provide a valid transcript file:")
+            print(f"   python analyze_shorts.py <transcript_file>")
+            sys.exit(1)
+        
+        print("📖 Reading transcript...")
+        segments = extract_segments(transcript_file)
+        print(f"✓ Found {len(segments)} segments")
+        
+        print("🔍 Analyzing moments...")
+        best_moments = find_best_moments(segments, top_n=TOP_N_MOMENTS)
+        
+        print_results(best_moments)
+        
+        # Save results to file
+        output_file = "transcribe/temp_short.txt"
+        Path(output_file).parent.mkdir(exist_ok=True)
+        with open(output_file, "w", encoding="utf-8") as f:
+            f.write(f"TOP {len(best_moments)} MOMENTS UNTUK SHORT-FORM VIDEO\n")
+            f.write("="*80 + "\n\n")
+            for i, moment in enumerate(best_moments, 1):
+                f.write(f"MOMENT {i}\n")
+                f.write(f"Time: {moment.start_time} → {moment.end_time} ({moment.duration_sec:.1f}s)\n")
+                f.write(f"Hook: {moment.highlight}\n")
+                f.write(f"Text: {moment.text}\n")
+                f.write(f"FFmpeg: ffmpeg -i input.mp4 -ss {moment.start_time} -to {moment.end_time} -c copy clip_{i}.mp4\n")
+                f.write("\n" + "-"*80 + "\n\n")
+        
+        print(f"\n💾 Hasil disimpan ke: {output_file}")
+        
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        raise

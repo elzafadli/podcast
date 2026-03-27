@@ -5,3 +5,5 @@ python.exe transcribe.py "downloads\audio\Kalau Lo Lagi BURNOUT, Coba Dengerin I
 python make_captioned_cut.py
 
 python.exe srt_to_audio.py .temp_caption_intro.srt -o intro_caption_id.wav --voice id
+
+python.exe transcribe_and_analyze.py "downloads\audio\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].mp4"

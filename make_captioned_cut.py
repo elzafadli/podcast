@@ -13,9 +13,9 @@ import imageio_ffmpeg
 from caption_intro import build_subtitle_segments, normalize_caption_text
 
 
-TRANSCRIPT = Path(r"downloads/audio/Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].transcript.txt")
+SHORT_MOMENTS = Path(r"transcribe\temp_short.txt")
 INPUT_VIDEO = Path(r"downloads\video_720p\video\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].mp4")
-OUTPUT_VIDEO = Path(r"downloads/video_720p/.temp_captioned_cut.mp4")
+OUTPUT_VIDEO = Path(r"output/captioned_cut.mp4")
 
 TRANSCRIBE_SCRIPT = Path(r"transcribe.py")
 TEMP_SRT = Path(r"downloads/video_720p/.temp_caption.srt")
@@ -41,6 +41,40 @@ def parse_first_segment(text: str) -> tuple[str, str, str]:
             start, end, caption = match.groups()
             return start, end, caption.strip()
     raise ValueError("No timestamped transcript segment found in transcript file.")
+
+
+def parse_short_moments(text: str) -> list[tuple[str, str, str]]:
+    """Parse start/end times and fallback caption from transcribe/temp_short.txt."""
+    time_line_pattern = re.compile(r"^Time:\s*(.+)$")
+    timestamp_pattern = re.compile(r"\d{2}:\d{2}:\d{2}\.\d{3}")
+    hook_pattern = re.compile(r"^Hook:\s*(.+)$")
+
+    moments: list[tuple[str, str, str]] = []
+    current_start: str | None = None
+    current_end: str | None = None
+    current_caption = ""
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        time_match = time_line_pattern.match(line)
+        if time_match:
+            timestamps = timestamp_pattern.findall(time_match.group(1))
+            if len(timestamps) < 2:
+                continue
+            if current_start and current_end:
+                moments.append((current_start, current_end, current_caption or "Auto caption"))
+            current_start, current_end = timestamps[0], timestamps[1]
+            current_caption = ""
+            continue
+
+        hook_match = hook_pattern.match(line)
+        if hook_match and current_start and not current_caption:
+            current_caption = hook_match.group(1).strip()
+
+    if current_start and current_end:
+        moments.append((current_start, current_end, current_caption or "Auto caption"))
+
+    return moments
 
 
 def ffmpeg_ts_to_srt(ts: str) -> str:
@@ -190,188 +224,196 @@ def ffmpeg_filter_escape(path: Path) -> str:
 
 
 def main() -> None:
-    if not TRANSCRIPT.exists():
-        raise FileNotFoundError(f"Transcript not found: {TRANSCRIPT}")
+    if not SHORT_MOMENTS.exists():
+        raise FileNotFoundError(f"Short moments file not found: {SHORT_MOMENTS}")
     if not INPUT_VIDEO.exists():
         raise FileNotFoundError(f"Input video not found: {INPUT_VIDEO}")
     if not TRANSCRIBE_SCRIPT.exists():
         raise FileNotFoundError(f"Transcribe script not found: {TRANSCRIBE_SCRIPT}")
 
-    start, end, caption = parse_first_segment(TRANSCRIPT.read_text(encoding="utf-8"))
+    moments = parse_short_moments(SHORT_MOMENTS.read_text(encoding="utf-8"))
+    if not moments:
+        raise ValueError(f"No valid Time entries found in: {SHORT_MOMENTS}")
 
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
-    # 1) Cut the requested range first.
-    cut_command = [
-        ffmpeg_exe,
-        "-y",
-        "-i",
-        str(INPUT_VIDEO),
-        "-ss",
-        start,
-        "-to",
-        end,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "18",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        str(TEMP_CUT),
-    ]
-    subprocess.run(cut_command, check=True)
+    for idx, (start, end, caption) in enumerate(moments, start=1):
+        output_video = OUTPUT_VIDEO.parent / f"{OUTPUT_VIDEO.stem}_{idx:02d}{OUTPUT_VIDEO.suffix}"
+        print(f"[{idx}/{len(moments)}] Processing {start} -> {end}")
 
-    # 2) Re-transcribe the cut clip for finer caption segmentation.
-    transcribe_command = [
-        sys.executable,
-        str(TRANSCRIBE_SCRIPT),
-        str(TEMP_CUT),
-        str(TEMP_CUT_TRANSCRIPT),
-    ]
-    subprocess.run(transcribe_command, check=True)
+        # 1) Cut each moment from temp_short.txt.
+        cut_command = [
+            ffmpeg_exe,
+            "-y",
+            "-i",
+            str(INPUT_VIDEO),
+            "-ss",
+            start,
+            "-to",
+            end,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(TEMP_CUT),
+        ]
+        subprocess.run(cut_command, check=True)
 
-    transcript_text = TEMP_CUT_TRANSCRIPT.read_text(encoding="utf-8")
-    word_tokens = parse_word_timestamp_tokens(transcript_text)
-    if word_tokens:
-        detailed_segments = group_word_tokens(word_tokens, words_per_caption=3)
-    else:
-        detailed_segments = parse_timestamped_segments(transcript_text)
+        # 2) Re-transcribe the cut clip for finer caption segmentation.
+        transcribe_command = [
+            sys.executable,
+            str(TRANSCRIBE_SCRIPT),
+            str(TEMP_CUT),
+            str(TEMP_CUT_TRANSCRIPT),
+        ]
+        subprocess.run(transcribe_command, check=True)
 
-    if not detailed_segments:
-        # Fallback: if transcription returns no segments, keep one caption block.
-        detailed_segments = [("00:00:00.000", "00:00:20.000", caption)]
+        transcript_text = TEMP_CUT_TRANSCRIPT.read_text(encoding="utf-8")
+        word_tokens = parse_word_timestamp_tokens(transcript_text)
+        if word_tokens:
+            detailed_segments = group_word_tokens(word_tokens, words_per_caption=3)
+        else:
+            detailed_segments = parse_timestamped_segments(transcript_text)
 
-    # Legacy fallback branch still uses readability splitter if word timestamps are unavailable.
-    if not word_tokens:
-        detailed_segments = make_readable_segments(detailed_segments)
+        if not detailed_segments:
+            # Fallback: if transcription returns no segments, keep one caption block.
+            detailed_segments = [("00:00:00.000", "00:00:20.000", caption)]
 
-    subtitle_segments = build_subtitle_segments(
-        transcript_text=transcript_text,
-        fallback_caption=caption,
-        detailed_segments=detailed_segments,
-        intro_freeze_seconds=INTRO_FREEZE_SECONDS,
-        to_seconds=ffmpeg_ts_to_seconds,
-        to_timestamp=seconds_to_ffmpeg_ts,
-        generate_audio=True,
-        audio_output_path=TEMP_INTRO_AUDIO,
-    )
+        # Legacy fallback branch still uses readability splitter if word timestamps are unavailable.
+        if not word_tokens:
+            detailed_segments = make_readable_segments(detailed_segments)
 
-    # Split intro and main segments for different styling
-    intro_segments, main_segments = split_intro_and_main_segments(
-        subtitle_segments, INTRO_FREEZE_SECONDS
-    )
-    
-    # Write separate SRT files for intro and main captions
-    if intro_segments:
-        write_srt(intro_segments, TEMP_SRT_INTRO)
-    if main_segments:
-        write_srt(main_segments, TEMP_SRT_MAIN)
-
-    # 3) Add a short frozen intro, delay audio to match, then burn captions.
-    subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
-
-    subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BackColour=&H000050C8"
-    
-    video_filter = (
-        "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)/2:(ih-oh)/2,"
-        "scale=1080:1920:flags=lanczos,setsar=1,"
-        f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
-    )
-    
-    # Add intro subtitles if they exist
-    if intro_segments:
-        intro_path = ffmpeg_filter_escape(TEMP_SRT_INTRO)
-        video_filter += f",subtitles='{intro_path}':force_style='{subtitle_style_intro}'"
-    
-    # Add main subtitles if they exist
-    if main_segments:
-        main_path = ffmpeg_filter_escape(TEMP_SRT_MAIN)
-        video_filter += f",subtitles='{main_path}':force_style='{subtitle_style_main}'"
-    
-    audio_delay_ms = int(round(INTRO_FREEZE_SECONDS * 1000))
-
-    # Build input list dynamically
-    command = [ffmpeg_exe, "-y", "-i", str(TEMP_CUT)]
-    next_idx = 1
-
-    icon_idx = None
-    if OVERLAY_ICON.exists():
-        command += ["-loop", "1", "-i", str(OVERLAY_ICON)]
-        icon_idx = next_idx
-        next_idx += 1
-
-    tts_idx = None
-    if TEMP_INTRO_AUDIO.exists():
-        command += ["-i", str(TEMP_INTRO_AUDIO)]
-        tts_idx = next_idx
-        next_idx += 1
-
-    # Build filter_complex
-    fc = []
-    if icon_idx is not None:
-        escaped_text_top = (
-            OVERLAY_TEXT.replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace(":", "\\:")
+        subtitle_segments = build_subtitle_segments(
+            transcript_text=transcript_text,
+            fallback_caption=caption,
+            detailed_segments=detailed_segments,
+            intro_freeze_seconds=INTRO_FREEZE_SECONDS,
+            to_seconds=ffmpeg_ts_to_seconds,
+            to_timestamp=seconds_to_ffmpeg_ts,
+            generate_audio=True,
+            audio_output_path=TEMP_INTRO_AUDIO,
         )
-        escaped_text_bottom = (
-            OVERLAY_SECOND_TEXT.replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace(":", "\\:")
+
+        # Split intro and main segments for different styling
+        intro_segments, main_segments = split_intro_and_main_segments(
+            subtitle_segments, INTRO_FREEZE_SECONDS
         )
-        fc.append(f"[0:v]{video_filter}[_vsub]")
-        # // Scale the icon to a reasonable size (e.g., 170x170) and label it as _icon.
-        fc.append(f"[{icon_idx}:v]scale=170:170[_icon]")
-        overlay_chain = (
-            f"[_vsub][_icon]overlay=20:{OVERLAY_TOP_MARGIN},"
-            f"drawtext=text='{escaped_text_top}':fontsize=56:fontcolor=white"
-            f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
+
+        # Write separate SRT files for intro and main captions
+        if intro_segments:
+            write_srt(intro_segments, TEMP_SRT_INTRO)
+        if main_segments:
+            write_srt(main_segments, TEMP_SRT_MAIN)
+
+        # 3) Add a short frozen intro, delay audio to match, then burn captions.
+        subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+
+        subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BackColour=&H000050C8"
+
+        video_filter = (
+            "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)/2:(ih-oh)/2,"
+            "scale=1080:1920:flags=lanczos,setsar=1,"
+            f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
         )
-        if OVERLAY_SECOND_TEXT.strip():
-            overlay_chain += (
-                f",drawtext=text='{escaped_text_bottom}':fontsize=56:fontcolor=white"
-                f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 56}:borderw=3:bordercolor=black"
+
+        # Add intro subtitles if they exist
+        if intro_segments:
+            intro_path = ffmpeg_filter_escape(TEMP_SRT_INTRO)
+            video_filter += f",subtitles='{intro_path}':force_style='{subtitle_style_intro}'"
+
+        # Add main subtitles if they exist
+        if main_segments:
+            main_path = ffmpeg_filter_escape(TEMP_SRT_MAIN)
+            video_filter += f",subtitles='{main_path}':force_style='{subtitle_style_main}'"
+
+        audio_delay_ms = int(round(INTRO_FREEZE_SECONDS * 1000))
+
+        # Build input list dynamically
+        command = [ffmpeg_exe, "-y", "-i", str(TEMP_CUT)]
+        next_idx = 1
+
+        icon_idx = None
+        if OVERLAY_ICON.exists():
+            command += ["-loop", "1", "-i", str(OVERLAY_ICON)]
+            icon_idx = next_idx
+            next_idx += 1
+
+        tts_idx = None
+        if TEMP_INTRO_AUDIO.exists():
+            command += ["-i", str(TEMP_INTRO_AUDIO)]
+            tts_idx = next_idx
+            next_idx += 1
+
+        # Build filter_complex
+        fc = []
+        if icon_idx is not None:
+            escaped_text_top = (
+                OVERLAY_TEXT.replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace(":", "\\:")
             )
-        overlay_chain += "[vout]"
-        fc.append(overlay_chain)
-    else:
-        fc.append(f"[0:v]{video_filter}[vout]")
+            escaped_text_bottom = (
+                OVERLAY_SECOND_TEXT.replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace(":", "\\:")
+            )
+            fc.append(f"[0:v]{video_filter}[_vsub]")
+            # Scale the icon to a reasonable size and label it as _icon.
+            fc.append(f"[{icon_idx}:v]scale=130:130[_icon]")
+            overlay_chain = (
+                f"[_vsub][_icon]overlay=20:{OVERLAY_TOP_MARGIN},"
+                f"drawtext=text='{escaped_text_top}':fontsize=56:fontcolor=white"
+                f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
+            )
+            if OVERLAY_SECOND_TEXT.strip():
+                overlay_chain += (
+                    f",drawtext=text='{escaped_text_bottom}':fontsize=56:fontcolor=white"
+                    f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 56}:borderw=3:bordercolor=black"
+                )
+            overlay_chain += "[vout]"
+            fc.append(overlay_chain)
+        else:
+            fc.append(f"[0:v]{video_filter}[vout]")
 
-    if tts_idx is not None:
-        fc.append(f"[0:a]adelay={audio_delay_ms}:all=1[_base]")
-        fc.append(f"[{tts_idx}:a]volume=1.6[_tts]")
-        fc.append("[_base][_tts]amix=inputs=2:duration=first:dropout_transition=2[aout]")
-    else:
-        fc.append(f"[0:a]adelay={audio_delay_ms}:all=1[aout]")
+        if tts_idx is not None:
+            fc.append(f"[0:a]adelay={audio_delay_ms}:all=1[_base]")
+            fc.append(f"[{tts_idx}:a]volume=1.6[_tts]")
+            fc.append("[_base][_tts]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+        else:
+            fc.append(f"[0:a]adelay={audio_delay_ms}:all=1[aout]")
 
-    command += [
-        "-filter_complex", ";".join(fc),
-        "-map", "[vout]",
-        "-map", "[aout]",
-        "-c:v", "libx264",
-        "-preset", "medium",
-        "-crf", "20",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        str(OUTPUT_VIDEO),
-    ]
+        command += [
+            "-filter_complex", ";".join(fc),
+            "-map", "[vout]",
+            "-map", "[aout]",
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "20",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-shortest",
+            str(output_video),
+        ]
 
-    subprocess.run(command, check=True)
+        subprocess.run(command, check=True)
+        print(f"Created: {output_video}")
 
     try:
         TEMP_SRT.unlink(missing_ok=True)
+        TEMP_SRT_INTRO.unlink(missing_ok=True)
+        TEMP_SRT_MAIN.unlink(missing_ok=True)
         TEMP_CUT.unlink(missing_ok=True)
         TEMP_INTRO_AUDIO.unlink(missing_ok=True)
     except Exception:
         pass
 
-    print(f"Created: {OUTPUT_VIDEO}")
-    print(f"Detailed transcript: {TEMP_CUT_TRANSCRIPT}")
+    print(f"Detailed transcript (last clip): {TEMP_CUT_TRANSCRIPT}")
 
 
 if __name__ == "__main__":

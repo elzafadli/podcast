@@ -1,0 +1,43 @@
+TOP 5 MOMENTS UNTUK SHORT-FORM VIDEO
+================================================================================
+
+MOMENT 1
+Time: 00:03:54.390 → 00:04:18.090 (23.7s)
+Hook: Bahagia muncul saat proses bikin kita bangga.
+Text: Rasanya hidup baik-baik aja sih. Gak perlu bangun hari senen terus ngerasa kayak kok hidup gue kayak gini. Karena ada kebanggaan dan bahagia di dalamnya gitu sih. Ada bahagia dan ada bangga. Makanya ini kena gelap ya. Kalau dihidupi lampu nih ada gini semua dari tadi. Karena bangga jadi fotografer kan. Mereka buat perang lho. Gap banget badannya. Tadi lucu gak bang?
+FFmpeg: ffmpeg -i input.mp4 -ss 00:03:54.390 -to 00:04:18.090 -c copy clip_1.mp4
+
+--------------------------------------------------------------------------------
+
+MOMENT 2
+Time: 00:04:18.260 → 00:04:47.120 (28.9s)
+Hook: Lucu itu skill yang dibangun, bukan sekadar bakat.
+Text: Apa? Tapi gue lucu nggak? Lucu. Thank you. Nggak perlu dihas juga sih. Lewat aja. Karena gini bang, karena gini. Maksudnya dari kecil gue pengen masuk suci kan misalnya. Wah dijuriin sama Radit. Ini kan dijuri langsung. Wey. Gitu kan? Lo bener mau stand up sekarang nih? Nggak gitu bang. Lohu mundur. Kita kan aja nggak gitu. Oke, mungkin dari semua story yang lo jelasin tadi, itu menggabarkan kalau lo bahagia, lo bangga sama kerjakan dan...
+FFmpeg: ffmpeg -i input.mp4 -ss 00:04:18.260 -to 00:04:47.120 -c copy clip_2.mp4
+
+--------------------------------------------------------------------------------
+
+MOMENT 3
+Time: 00:05:49.900 → 00:06:16.740 (26.8s)
+Hook: Ini alasan mengejar passion terasa sepadan.
+Text: Itu gak pernah gue asyik meridup gue. Karena perjalanan gue adalah mencari magnum opus gue tuh apa gitu ya. Which is gue gak bakal bisa dapet menurut gue. Tapi itulah kenapa gue bikin mulu. Karena setiap itu gagal lebih baik, gagal lebih baik, gagal lebih baik. Gue bikin buku timun jelita yang pertama gitu kan. Terus banyak tuh yang bilang kayak halamannya terlalu tipis, terus elaborasi plot, plotnya tuh kurang ke karakter yang lain segala macem.
+FFmpeg: ffmpeg -i input.mp4 -ss 00:05:49.900 -to 00:06:16.740 -c copy clip_3.mp4
+
+--------------------------------------------------------------------------------
+
+MOMENT 4
+Time: 00:01:31.910 → 00:01:55.730 (23.8s)
+Hook: Uang cuma efek samping saat nilai diri naik.
+Text: kalau gue sempet. Jadi artinya uang itu justru by product dari, ya kalau teori ya, uang itu kan adalah alat pertukaran nilai, semakin dingin nilai kita maka semakin gede uangnya karena kita punya value yang kita tawarin. Nah menurut gue supaya kita punya value, kita punya nilai, kita harus jago di sebuah satu hal. Supaya jago di sebuah satu hal, mengejar ke ahliannya itu harus diiringi dengan rasa bahagia kan.
+FFmpeg: ffmpeg -i input.mp4 -ss 00:01:31.910 -to 00:01:55.730 -c copy clip_4.mp4
+
+--------------------------------------------------------------------------------
+
+MOMENT 5
+Time: 00:03:07.920 → 00:03:25.750 (17.8s)
+Hook: Bahagia muncul saat proses bikin kita bangga.
+Text: Ada kebahagiaan di dalamnya ada rasa senang. Tidak menyesal kalau ngikutin definisi lo ya. Ada rasa kebahagiaan di dalamnya. Sama yang kedua, ada rasa bangga ketika kita ngerjain itu. Jadi pride itu penting juga. Sama kayak temen-temen disini yang dari tadi syuting dalam gelap ini. Iya, kenapa? Iya.
+FFmpeg: ffmpeg -i input.mp4 -ss 00:03:07.920 -to 00:03:25.750 -c copy clip_5.mp4
+
+--------------------------------------------------------------------------------
+

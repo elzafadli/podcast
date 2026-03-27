@@ -38,7 +38,21 @@ def truncate_highlight_text(text: str, max_words: int = 8) -> str:
     words = normalized.split()
     if not words:
         return ""
+    if max_words <= 0:
+        return " ".join(words)
     return " ".join(words[:max_words])
+
+
+def compact_hook_text(text: str, max_words: int = 8) -> str:
+    """Keep hook natural (case/punctuation) while enforcing word limit."""
+    cleaned = re.sub(r"\s+", " ", text.replace("\n", " ")).strip()
+    cleaned = cleaned.strip("\"'` ")
+    if not cleaned:
+        return ""
+    if max_words > 0:
+        words = cleaned.split()
+        cleaned = " ".join(words[:max_words])
+    return cleaned.strip(" ,;:-")
 
 
 def extract_full_text(text: str) -> str:
@@ -46,11 +60,20 @@ def extract_full_text(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def generate_highlight_text(source_text: str, fallback_text: str) -> str:
+def generate_highlight_text(source_text: str, fallback_text: str, max_words: int = 8) -> str:
+    length_rule = (
+        f"Maksimal {max_words} kata. "
+        if max_words > 0
+        else "Buat singkat dan padat, hindari kalimat panjang. "
+    )
     prompt = (
-        "Buat 1 kalimat hook pendek untuk teks video vertikal. "
+        "Buat 1 kalimat hook video vertikal yang kuat dan kontekstual. "
         "Balas hanya isi hook tanpa penjelasan. "
-        "Maksimal 8 kata, bahasa sama dengan transcript, singkat, kuat, mudah dibaca di layar.\n\n"
+        f"{length_rule}"
+        "Bahasa sama dengan transcript, harus terasa natural, spesifik pada isi transcript, "
+        "dan memancing rasa penasaran. "
+        "Jika bahasanya Indonesia, gunakan bahasa Indonesia baku sesuai KBBI, hindari slang, kata tidak baku, "
+        "dan ejaan yang tidak sesuai kaidah.\n\n"
         f"Transcript:\n{source_text[:1500]}"
     )
     payload = {
@@ -74,14 +97,13 @@ def generate_highlight_text(source_text: str, fallback_text: str) -> str:
         if data.get("error"):
             raise ValueError(data["error"])
 
-        candidate = (data.get("response") or "").strip().replace("\n", " ")
-        candidate = truncate_highlight_text(candidate)
+        candidate = compact_hook_text(data.get("response") or "", max_words=max_words)
         if candidate:
             return candidate
     except (OSError, ValueError, json.JSONDecodeError, error.URLError):
         pass
 
-    fallback = truncate_highlight_text(fallback_text)
+    fallback = compact_hook_text(fallback_text, max_words=max_words)
     return fallback or "SIMAK BAGIAN INI"
 
 
