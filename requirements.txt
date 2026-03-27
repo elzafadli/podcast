@@ -1,0 +1,6 @@
+faster-whisper>=1.0.3
+ctranslate2>=4.0.0
+numpy>=1.20.0
+yt-dlp>=2025.1.15
+pyttsx3>=2.90
+edge-tts>=6.1.0
