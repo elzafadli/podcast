@@ -17,6 +17,8 @@ from caption_intro import compact_hook_text, generate_highlight_text
 # Configuration
 TOP_N_MOMENTS = 5  # Number of top moments to extract
 HOOK_MAX_WORDS = 10  # Keep hooks concise but still contextual
+# Hook style: 'serius-motivasi' (default) or 'santai-komedi'
+HOOK_STYLE = os.environ.get("HOOK_STYLE", "serius-motivasi").lower()
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2:2.5")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_TIMEOUT_SECONDS = 45
@@ -31,54 +33,76 @@ class VideoMoment(NamedTuple):
     duration_sec: float
 
 
-def _contextual_fallback_hook(text: str, max_words: int) -> str:
+_FALLBACKS = {
+    "serius-motivasi": {
+        "comedy":  "Lucu itu skill yang dibangun, bukan sekadar bakat.",
+        "uang":    "Uang cuma efek samping saat nilai diri naik.",
+        "passion": "Ini alasan mengejar passion terasa sepadan.",
+        "bangga":  "Bahagia muncul saat proses bikin kita bangga.",
+        "bahagia": "Bukan soal hasil, ini sumber bahagia yang sering dilupa.",
+        "default": "Bagian ini bisa mengubah cara pandangmu.",
+    },
+    "santai-komedi": {
+        "comedy":  "Tapi beneran deh, ini lucu banget wkwk.",
+        "uang":    "Jadi gini cara dapet uang tanpa ngejar uang? 👀",
+        "passion": "Gue baru ngerti kenapa dia masih betah ngelakuin ini.",
+        "bangga":  "Ternyata bahagia itu sesimpel ini bro.",
+        "bahagia": "Lo udah bahagia belum? Ini jawabannya.",
+        "default": "Skip bagian ini? Rugi.",
+    },
+}
+
+
+def _contextual_fallback_hook(text: str, max_words: int, style: str = "serius-motivasi") -> str:
     """Create a short, contextual fallback hook when AI output is too raw."""
     text_lower = text.lower()
+    fb = _FALLBACKS.get(style, _FALLBACKS["serius-motivasi"])
 
     comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak"]
     comedy_hits = sum(len(re.findall(rf"\b{re.escape(term)}\b", text_lower)) for term in comedy_terms)
     if comedy_hits >= 2 or re.search(r"\b(ha){2,}\b|\bwkwk+\b|\bawokwok\b", text_lower):
-        return compact_hook_text("Lucu itu skill yang dibangun, bukan sekadar bakat.", max_words=max_words)
+        return compact_hook_text(fb["comedy"], max_words=max_words)
     if "uang" in text_lower and "nilai" in text_lower:
-        return compact_hook_text("Uang cuma efek samping saat nilai diri naik.", max_words=max_words)
+        return compact_hook_text(fb["uang"], max_words=max_words)
     if any(term in text_lower for term in ["passion", "perjalanan", "magnum opus", "masterpiece"]):
-        return compact_hook_text("Ini alasan mengejar passion terasa sepadan.", max_words=max_words)
+        return compact_hook_text(fb["passion"], max_words=max_words)
     if "bangga" in text_lower and any(term in text_lower for term in ["bahagia", "kebahagiaan", "senang"]):
-        return compact_hook_text("Bahagia muncul saat proses bikin kita bangga.", max_words=max_words)
+        return compact_hook_text(fb["bangga"], max_words=max_words)
     if any(term in text_lower for term in ["bahagia", "kebahagiaan", "senang"]):
-        return compact_hook_text("Bukan soal hasil, ini sumber bahagia yang sering dilupa.", max_words=max_words)
+        return compact_hook_text(fb["bahagia"], max_words=max_words)
 
     first_sentence = re.split(r"[.!?]", text.strip(), maxsplit=1)[0]
     first_sentence = compact_hook_text(first_sentence, max_words=max_words)
     if first_sentence:
         return first_sentence
-    return compact_hook_text("Bagian ini bisa mengubah cara pandangmu.", max_words=max_words)
+    return compact_hook_text(fb["default"], max_words=max_words)
 
 
-def _refine_hook(raw_hook: str, source_text: str, max_words: int) -> str:
+def _refine_hook(raw_hook: str, source_text: str, max_words: int, style: str = "serius-motivasi") -> str:
     """Keep hooks concise and avoid plain transcript copies."""
     candidate = compact_hook_text(raw_hook, max_words=max_words)
     if not candidate:
-        return _contextual_fallback_hook(source_text, max_words)
+        return _contextual_fallback_hook(source_text, max_words, style)
 
     source_prefix = compact_hook_text(source_text, max_words=max_words)
     if candidate.lower() == source_prefix.lower():
-        return _contextual_fallback_hook(source_text, max_words)
+        return _contextual_fallback_hook(source_text, max_words, style)
 
     source_lower = source_text.lower()
     candidate_lower = candidate.lower()
+    fb = _FALLBACKS.get(style, _FALLBACKS["serius-motivasi"])
 
     comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak"]
     comedy_hits = sum(len(re.findall(rf"\b{re.escape(term)}\b", source_lower)) for term in comedy_terms)
     if comedy_hits >= 2 and not any(term in candidate_lower for term in comedy_terms):
-        return compact_hook_text("Lucu itu skill yang dibangun, bukan sekadar bakat.", max_words=max_words)
+        return compact_hook_text(fb["comedy"], max_words=max_words)
 
     if "uang" in source_lower and "nilai" in source_lower and not ("uang" in candidate_lower or "nilai" in candidate_lower):
-        return compact_hook_text("Uang cuma efek samping saat nilai diri naik.", max_words=max_words)
+        return compact_hook_text(fb["uang"], max_words=max_words)
 
     passion_terms = ["passion", "perjalanan", "magnum opus", "masterpiece"]
     if any(term in source_lower for term in passion_terms) and not any(term in candidate_lower for term in passion_terms):
-        return compact_hook_text("Ini alasan mengejar passion terasa sepadan.", max_words=max_words)
+        return compact_hook_text(fb["passion"], max_words=max_words)
 
     return candidate
 
@@ -255,12 +279,13 @@ def find_best_moments(segments: list[tuple[str, str, str]], top_n: int = TOP_N_M
                 moment["text"],
                 moment["text"],
                 max_words=HOOK_MAX_WORDS,
+                style=HOOK_STYLE,
             )
-            highlight = _refine_hook(raw_hook, moment["text"], HOOK_MAX_WORDS)
+            highlight = _refine_hook(raw_hook, moment["text"], HOOK_MAX_WORDS, style=HOOK_STYLE)
         except Exception as e:
             # Fallback to concise natural-case text with the same limit
             print(f"⚠ Highlight generation failed for moment {i+1}: {e}")
-            highlight = _contextual_fallback_hook(moment["text"], HOOK_MAX_WORDS)
+            highlight = _contextual_fallback_hook(moment["text"], HOOK_MAX_WORDS, style=HOOK_STYLE)
         
         best_moments.append(VideoMoment(
             start_time=moment["start"],

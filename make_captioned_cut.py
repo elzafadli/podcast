@@ -29,6 +29,7 @@ OVERLAY_ICON = Path(r"icon\podcast.png")
 OVERLAY_TEXT = "SUMBER"  # tag text shown next to icon at top of video
 OVERLAY_SECOND_TEXT = "RADITYA DIKA"  # tag text shown next to icon at top of video
 OVERLAY_TOP_MARGIN = 56  # increase/decrease this to move top tag down/up
+CROP_X_FACTOR = 0.28  # 0.5=center, smaller moves crop to the left
 
 
 def parse_first_segment(text: str) -> tuple[str, str, str]:
@@ -317,7 +318,7 @@ def main() -> None:
         subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BackColour=&H000050C8"
 
         video_filter = (
-            "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)/2:(ih-oh)/2,"
+            f"crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)*{CROP_X_FACTOR}:(ih-oh)/2,"
             "scale=1080:1920:flags=lanczos,setsar=1,"
             f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
         )

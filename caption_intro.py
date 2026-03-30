@@ -60,20 +60,33 @@ def extract_full_text(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def generate_highlight_text(source_text: str, fallback_text: str, max_words: int = 8) -> str:
+def generate_highlight_text(
+    source_text: str,
+    fallback_text: str,
+    max_words: int = 8,
+    style: str = "serius-motivasi",
+) -> str:
     length_rule = (
         f"Maksimal {max_words} kata. "
         if max_words > 0
         else "Buat singkat dan padat, hindari kalimat panjang. "
     )
+    if style == "santai-komedi":
+        style_rule = (
+            "Gaya santai, nongkrong, boleh pakai kata sehari-hari seperti 'gue', 'lo', 'beneran', "
+            "'wkwk', atau sedikit humor. Harus tetap kontekstual dan memancing penonton nonton. "
+        )
+    else:
+        style_rule = (
+            "Gunakan bahasa Indonesia baku sesuai KBBI, hindari slang. "
+            "Terasa kuat, memotivasi, dan memancing rasa penasaran. "
+        )
     prompt = (
-        "Buat 1 kalimat hook video vertikal yang kuat dan kontekstual. "
-        "Balas hanya isi hook tanpa penjelasan. "
+        "Buat 1 kalimat hook untuk video short/reels berdasarkan transcript berikut. "
+        "Balas hanya isi hook tanpa penjelasan atau tanda kutip. "
         f"{length_rule}"
-        "Bahasa sama dengan transcript, harus terasa natural, spesifik pada isi transcript, "
-        "dan memancing rasa penasaran. "
-        "Jika bahasanya Indonesia, gunakan bahasa Indonesia baku sesuai KBBI, hindari slang, kata tidak baku, "
-        "dan ejaan yang tidak sesuai kaidah.\n\n"
+        f"{style_rule}"
+        "Harus spesifik pada isi transcript, jangan generik.\n\n"
         f"Transcript:\n{source_text[:1500]}"
     )
     payload = {
