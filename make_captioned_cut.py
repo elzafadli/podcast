@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
@@ -24,7 +25,7 @@ TEMP_SRT_MAIN = Path(r"downloads/video_720p/.temp_caption_main.srt")
 TEMP_CUT = Path(r"downloads/video_720p/.temp_cut.mp4")
 TEMP_CUT_TRANSCRIPT = Path(r"downloads/video_720p/.temp_cut.transcript.txt")
 TEMP_INTRO_AUDIO = Path(r"downloads/audio/.temp_intro_tts.mp3")
-INTRO_FREEZE_SECONDS = 2.5
+INTRO_FREEZE_SECONDS = 4.0
 OVERLAY_ICON = Path(r"icon\podcast.png")
 OVERLAY_TEXT = "SUMBER"  # tag text shown next to icon at top of video
 OVERLAY_SECOND_TEXT = "RADITYA DIKA"  # tag text shown next to icon at top of video
@@ -225,6 +226,19 @@ def ffmpeg_filter_escape(path: Path) -> str:
 
 
 def main() -> None:
+    # Parse command-line arguments
+    parser = argparse.ArgumentParser(
+        description="Create a cut video clip with burned captions"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["vertical", "duo", "tv"],
+        default="vertical",
+        help="Output mode: 'vertical' for tight shorts (1080x1920, 9:16), 'duo' for 2-person shorts (1080x1920, blur bg), 'tv' for old TV (640x480, 4:3)"
+    )
+    args = parser.parse_args()
+    mode = args.mode
+
     if not SHORT_MOMENTS.exists():
         raise FileNotFoundError(f"Short moments file not found: {SHORT_MOMENTS}")
     if not INPUT_VIDEO.exists():
@@ -313,25 +327,50 @@ def main() -> None:
             write_srt(main_segments, TEMP_SRT_MAIN)
 
         # 3) Add a short frozen intro, delay audio to match, then burn captions.
-        subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+        # Adjust subtitle styles based on mode
+        if mode == "vertical":
+            # Vertical mode: larger fonts for 1080x1920 tight shorts
+            subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+            subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000B4C8,OutlineColour=&H00000000,BackColour=&H00000000"
+        elif mode == "duo":
+            # Duo mode: blur background fill (1080x1920 output, landscape video centered)
+            subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+            subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000B4C8,OutlineColour=&H00000000,BackColour=&H00000000"
+        else:  # mode == "tv"
+            # TV mode: smaller fonts for 640x480
+            subtitle_style_intro = "FontName=Comic Sans MS,FontSize=6,Bold=1,Italic=1,Spacing=0.8,BorderStyle=1,Outline=0,Shadow=1,MarginV=50,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
+            subtitle_style_main = "FontName=Comic Sans MS,FontSize=7,Bold=1,Italic=1,Spacing=1,BorderStyle=1,Outline=0.25,Shadow=1,MarginV=50,Alignment=2,PrimaryColour=&H0000B4C8,OutlineColour=&H00000000,BackColour=&H00000000"
 
-        subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,BackColour=&H000050C8"
+        # Build video filter based on mode
+        if mode == "vertical":
+            # Vertical shorts mode: 9:16 aspect ratio, 1080x1920 (tight crop)
+            video_filter = (
+                f"crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)*{CROP_X_FACTOR}:(ih-oh)/2,"
+                "scale=1080:1920:flags=lanczos,setsar=1,"
+                f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
+            )
+        elif mode == "duo":
+            # Duo mode: blur background fill — handled via split/overlay in filter_complex
+            video_filter = None
+        else:  # mode == "tv"
+            # TV mode: 4:3 aspect ratio, 640x480 (old TV resolution)
+            video_filter = (
+                f"crop='min(iw,ih*4/3)':'min(ih,iw*3/4)':(iw-ow)/2:(ih-oh)/2,"
+                "scale=640:480:flags=lanczos,setsar=1,"
+                f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
+            )
 
-        video_filter = (
-            f"crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)*{CROP_X_FACTOR}:(ih-oh)/2,"
-            "scale=1080:1920:flags=lanczos,setsar=1,"
-            f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
-        )
-
-        # Add intro subtitles if they exist
+        # Build subtitle chain (appended inline for non-duo modes, used separately for duo)
+        subtitle_chain = ""
         if intro_segments:
             intro_path = ffmpeg_filter_escape(TEMP_SRT_INTRO)
-            video_filter += f",subtitles='{intro_path}':force_style='{subtitle_style_intro}'"
-
-        # Add main subtitles if they exist
+            subtitle_chain += f",subtitles='{intro_path}':force_style='{subtitle_style_intro}'"
         if main_segments:
             main_path = ffmpeg_filter_escape(TEMP_SRT_MAIN)
-            video_filter += f",subtitles='{main_path}':force_style='{subtitle_style_main}'"
+            subtitle_chain += f",subtitles='{main_path}':force_style='{subtitle_style_main}'"
+
+        if mode != "duo":
+            video_filter += subtitle_chain
 
         audio_delay_ms = int(round(INTRO_FREEZE_SECONDS * 1000))
 
@@ -353,18 +392,30 @@ def main() -> None:
 
         # Build filter_complex
         fc = []
-        if icon_idx is not None:
-            escaped_text_top = (
-                OVERLAY_TEXT.replace("\\", "\\\\")
-                .replace("'", "\\'")
-                .replace(":", "\\:")
-            )
-            escaped_text_bottom = (
-                OVERLAY_SECOND_TEXT.replace("\\", "\\\\")
-                .replace("'", "\\'")
-                .replace(":", "\\:")
-            )
+        escaped_text_top = (
+            OVERLAY_TEXT.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace(":", "\\:")
+        )
+        escaped_text_bottom = (
+            OVERLAY_SECOND_TEXT.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace(":", "\\:")
+        )
+        if mode == "duo":
+            # Blur background fill: tpad first so bg and fg freeze together,
+            # then split into blurred portrait background and centered foreground.
+            vsub_label = "[_vsub]" if icon_idx is not None else "[vout]"
+            fc.append(f"[0:v]tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone[_padded]")
+            fc.append("[_padded]split[_bg_src][_fg_src]")
+            fc.append("[_bg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[_bg]")
+            fc.append("[_fg_src]scale=1080:-2:flags=lanczos,setsar=1[_fg_scaled]")
+            fc.append(f"[_bg][_fg_scaled]overlay=(W-w)/2:(H-h)/2{subtitle_chain}{vsub_label}")
+        elif icon_idx is not None:
             fc.append(f"[0:v]{video_filter}[_vsub]")
+        else:
+            fc.append(f"[0:v]{video_filter}[vout]")
+        if icon_idx is not None:
             # Scale the icon to a reasonable size and label it as _icon.
             fc.append(f"[{icon_idx}:v]scale=130:130[_icon]")
             overlay_chain = (
@@ -379,8 +430,6 @@ def main() -> None:
                 )
             overlay_chain += "[vout]"
             fc.append(overlay_chain)
-        else:
-            fc.append(f"[0:v]{video_filter}[vout]")
 
         if tts_idx is not None:
             fc.append(f"[0:a]adelay={audio_delay_ms}:all=1[_base]")

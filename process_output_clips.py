@@ -80,7 +80,7 @@ def process_clip(clip_num: int, hook_text: str, output_dir: Path) -> None:
     OVERLAY_TEXT = "SUMBER"
     OVERLAY_SECOND_TEXT = "RADITYA DIKA"
     OVERLAY_TOP_MARGIN = 56
-    INTRO_FREEZE_SECONDS = 2.5
+    INTRO_FREEZE_SECONDS = 4.0
     
     if not INPUT_CLIP.exists():
         print(f"Skipping clip {clip_num}: {INPUT_CLIP} not found")

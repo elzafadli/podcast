@@ -17,6 +17,11 @@ from caption_intro import compact_hook_text, generate_highlight_text
 # Configuration
 TOP_N_MOMENTS = 5  # Number of top moments to extract
 HOOK_MAX_WORDS = 10  # Keep hooks concise but still contextual
+MIN_MOMENT_DURATION_SECONDS = 50
+MAX_MOMENT_DURATION_SECONDS = 80
+TARGET_MOMENT_DURATION_SECONDS = 65
+MERGE_GAP_TOLERANCE_SECONDS = 1.5
+REFINE_CANDIDATE_LIMIT = 24
 # Hook style: 'serius-motivasi' (default) or 'santai-komedi'
 HOOK_STYLE = os.environ.get("HOOK_STYLE", "serius-motivasi").lower()
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2:2.5")
@@ -250,29 +255,114 @@ def score_moment(text: str) -> float:
         return _heuristic_score_moment(text)
 
 
-def find_best_moments(segments: list[tuple[str, str, str]], top_n: int = TOP_N_MOMENTS) -> list[VideoMoment]:
-    """Find top N moments based on short-form appeal scoring."""
-    moments = []
-    
+def _build_candidate_windows(
+    segments: list[tuple[str, str, str]],
+    min_duration: float,
+    max_duration: float,
+) -> list[dict]:
+    """Build candidate moments by merging consecutive transcript segments."""
+    scored_segments = []
     for start, end, text in segments:
-        score = score_moment(text)
-        duration = parse_timestamp(end) - parse_timestamp(start)
-        
-        if 15 <= duration <= 35:  # Ideal short length
-            moments.append({
-                "start": start,
-                "end": end,
-                "text": text,
-                "score": score,
+        start_sec = parse_timestamp(start)
+        end_sec = parse_timestamp(end)
+        scored_segments.append({
+            "start": start,
+            "end": end,
+            "start_sec": start_sec,
+            "end_sec": end_sec,
+            "text": text,
+            "base_score": score_moment(text),
+        })
+
+    candidates = []
+    for start_idx, first_segment in enumerate(scored_segments):
+        combined_text_parts = []
+        combined_base_score = 0.0
+        previous_end_sec = first_segment["start_sec"]
+
+        for end_idx in range(start_idx, len(scored_segments)):
+            segment = scored_segments[end_idx]
+            if end_idx > start_idx:
+                gap = segment["start_sec"] - previous_end_sec
+                if gap > MERGE_GAP_TOLERANCE_SECONDS:
+                    break
+
+            combined_text_parts.append(segment["text"])
+            combined_base_score += segment["base_score"]
+            previous_end_sec = segment["end_sec"]
+
+            duration = segment["end_sec"] - first_segment["start_sec"]
+            if duration > max_duration:
+                break
+            if duration < min_duration:
+                continue
+
+            segment_count = end_idx - start_idx + 1
+            avg_segment_score = combined_base_score / segment_count
+            duration_bonus = max(
+                0.0,
+                1.5 - abs(duration - TARGET_MOMENT_DURATION_SECONDS) / 12,
+            )
+            continuity_bonus = min(1.5, (segment_count - 1) * 0.35)
+            combined_text = " ".join(combined_text_parts)
+
+            candidates.append({
+                "start": first_segment["start"],
+                "end": segment["end"],
+                "text": combined_text,
                 "duration": duration,
+                "segment_count": segment_count,
+                "score": avg_segment_score + duration_bonus + continuity_bonus,
             })
-    
-    # Sort by score (descending)
-    moments.sort(key=lambda m: m["score"], reverse=True)
+
+    return candidates
+
+
+def _moments_overlap(left: dict, right: dict) -> bool:
+    """Return True when two candidate moments overlap in time."""
+    left_start = parse_timestamp(left["start"])
+    left_end = parse_timestamp(left["end"])
+    right_start = parse_timestamp(right["start"])
+    right_end = parse_timestamp(right["end"])
+    return left_start < right_end and right_start < left_end
+
+
+def find_best_moments(segments: list[tuple[str, str, str]], top_n: int = TOP_N_MOMENTS) -> list[VideoMoment]:
+    """Find top N moments by merging consecutive segments into longer clips."""
+    moments = _build_candidate_windows(
+        segments,
+        min_duration=MIN_MOMENT_DURATION_SECONDS,
+        max_duration=MAX_MOMENT_DURATION_SECONDS,
+    )
+    if not moments:
+        moments = _build_candidate_windows(segments, min_duration=35, max_duration=MAX_MOMENT_DURATION_SECONDS)
+    if not moments:
+        moments = _build_candidate_windows(segments, min_duration=15, max_duration=MAX_MOMENT_DURATION_SECONDS)
+
+    moments.sort(key=lambda moment: moment["score"], reverse=True)
+
+    refined_candidates = []
+    for moment in moments[:REFINE_CANDIDATE_LIMIT]:
+        refined = dict(moment)
+        refined["score"] = score_moment(moment["text"])
+        refined_candidates.append(refined)
+
+    refined_candidates.sort(
+        key=lambda moment: (moment["score"], moment["duration"], moment["segment_count"]),
+        reverse=True,
+    )
+
+    selected_moments = []
+    for moment in refined_candidates:
+        if any(_moments_overlap(moment, selected) for selected in selected_moments):
+            continue
+        selected_moments.append(moment)
+        if len(selected_moments) >= top_n:
+            break
     
     # Create VideoMoment objects with generated highlights
     best_moments = []
-    for i, moment in enumerate(moments[:top_n]):
+    for i, moment in enumerate(selected_moments):
         try:
             # Try to generate AI highlight text
             raw_hook = generate_highlight_text(

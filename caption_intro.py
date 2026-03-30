@@ -219,8 +219,7 @@ def build_subtitle_segments(
     generate_audio: bool = False,
     audio_output_path: str | Path | None = None,
 ) -> list[tuple[str, str, str]]:
-    full_text = extract_full_text(transcript_text)
-    highlight_text = generate_highlight_text(full_text or fallback_caption, fallback_caption)
+    highlight_text = compact_hook_text(fallback_caption, max_words=0) or "SIMAK BAGIAN INI"
     
     # Generate speech audio if requested
     if generate_audio:
