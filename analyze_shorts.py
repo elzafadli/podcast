@@ -15,7 +15,7 @@ from urllib import error, request
 from caption_intro import compact_hook_text, generate_highlight_text
 
 # Configuration
-TOP_N_MOMENTS = 5  # Number of top moments to extract
+TOP_N_MOMENTS = 10  # Number of top moments to extract
 HOOK_MAX_WORDS = 10  # Keep hooks concise but still contextual
 MIN_MOMENT_DURATION_SECONDS = 50
 MAX_MOMENT_DURATION_SECONDS = 80
@@ -23,7 +23,8 @@ TARGET_MOMENT_DURATION_SECONDS = 65
 MERGE_GAP_TOLERANCE_SECONDS = 1.5
 REFINE_CANDIDATE_LIMIT = 24
 # Hook style: 'serius-motivasi' (default) or 'santai-komedi'
-HOOK_STYLE = os.environ.get("HOOK_STYLE", "serius-motivasi").lower()
+# HOOK_STYLE = os.environ.get("HOOK_STYLE", "serius-motivasi").lower()
+HOOK_STYLE = "santai-komedi"
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2:2.5")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_TIMEOUT_SECONDS = 45

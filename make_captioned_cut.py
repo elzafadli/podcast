@@ -15,7 +15,8 @@ from caption_intro import build_subtitle_segments, normalize_caption_text
 
 
 SHORT_MOMENTS = Path(r"transcribe\temp_short.txt")
-INPUT_VIDEO = Path(r"downloads\video_720p\video\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].mp4")
+# INPUT_VIDEO = Path(r"downloads\video_720p\video\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].mp4")
+INPUT_VIDEO = Path(r"downloads\video_720p\video\suci11.mp4")
 OUTPUT_VIDEO = Path(r"output/captioned_cut.mp4")
 
 TRANSCRIBE_SCRIPT = Path(r"transcribe.py")
@@ -28,9 +29,9 @@ TEMP_INTRO_AUDIO = Path(r"downloads/audio/.temp_intro_tts.mp3")
 INTRO_FREEZE_SECONDS = 4.0
 OVERLAY_ICON = Path(r"icon\podcast.png")
 OVERLAY_TEXT = "SUMBER"  # tag text shown next to icon at top of video
-OVERLAY_SECOND_TEXT = "RADITYA DIKA"  # tag text shown next to icon at top of video
-OVERLAY_TOP_MARGIN = 56  # increase/decrease this to move top tag down/up
-CROP_X_FACTOR = 0.28  # 0.5=center, smaller moves crop to the left
+OVERLAY_SECOND_TEXT = "AUDISI SUCI 12"  # tag text shown next to icon at top of video
+OVERLAY_TOP_MARGIN = 140  # increase/decrease this to move top tag down/up
+CROP_X_FACTOR = 0.5  # 0.5=center, smaller moves crop to the left
 
 
 def parse_first_segment(text: str) -> tuple[str, str, str]:
@@ -335,7 +336,7 @@ def main() -> None:
         elif mode == "duo":
             # Duo mode: blur background fill (1080x1920 output, landscape video centered)
             subtitle_style_intro = "FontName=Comic Sans MS,FontSize=12,Bold=1,Italic=1,Spacing=1.5,BorderStyle=1,Outline=0,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
-            subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=120,Alignment=2,PrimaryColour=&H0000B4C8,OutlineColour=&H00000000,BackColour=&H00000000"
+            subtitle_style_main = "FontName=Comic Sans MS,FontSize=14,Bold=1,Italic=1,Spacing=2,BorderStyle=1,Outline=0.5,Shadow=1,MarginV=70,Alignment=2,PrimaryColour=&H0000B4C8,OutlineColour=&H00000000,BackColour=&H00000000"
         else:  # mode == "tv"
             # TV mode: smaller fonts for 640x480
             subtitle_style_intro = "FontName=Comic Sans MS,FontSize=6,Bold=1,Italic=1,Spacing=0.8,BorderStyle=1,Outline=0,Shadow=1,MarginV=50,Alignment=2,PrimaryColour=&H0000FFFF,BackColour=&H000050C8"
@@ -343,12 +344,8 @@ def main() -> None:
 
         # Build video filter based on mode
         if mode == "vertical":
-            # Vertical shorts mode: 9:16 aspect ratio, 1080x1920 (tight crop)
-            video_filter = (
-                f"crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)*{CROP_X_FACTOR}:(ih-oh)/2,"
-                "scale=1080:1920:flags=lanczos,setsar=1,"
-                f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone"
-            )
+            # Vertical mode now uses a blurred background fill instead of black bars.
+            video_filter = None
         elif mode == "duo":
             # Duo mode: blur background fill — handled via split/overlay in filter_complex
             video_filter = None
@@ -369,7 +366,7 @@ def main() -> None:
             main_path = ffmpeg_filter_escape(TEMP_SRT_MAIN)
             subtitle_chain += f",subtitles='{main_path}':force_style='{subtitle_style_main}'"
 
-        if mode != "duo":
+        if mode == "tv":
             video_filter += subtitle_chain
 
         audio_delay_ms = int(round(INTRO_FREEZE_SECONDS * 1000))
@@ -409,6 +406,18 @@ def main() -> None:
             fc.append(f"[0:v]tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone[_padded]")
             fc.append("[_padded]split[_bg_src][_fg_src]")
             fc.append("[_bg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[_bg]")
+            # fc.append("[_fg_src]scale=-2:1248:flags=lanczos,setsar=1[_fg_scaled]")
+            fc.append("[_fg_src]scale=-2:920:flags=lanczos,setsar=1[_fg_scaled]")
+            fc.append(f"[_bg][_fg_scaled]overlay=(W-w)/2:(H-h)/2{subtitle_chain}{vsub_label}")
+        elif mode == "vertical":
+            # Build a blurred background from the same clip, then overlay the sharp foreground.
+            vsub_label = "[_vsub]" if icon_idx is not None else "[vout]"
+            fc.append(
+                f"[0:v]crop='min(iw,ih*4/5)':'min(ih,iw*5/4)':(iw-ow)*{CROP_X_FACTOR}:(ih-oh)/2,"
+                f"tpad=start_duration={INTRO_FREEZE_SECONDS}:start_mode=clone[_padded]"
+            )
+            fc.append("[_padded]split[_bg_src][_fg_src]")
+            fc.append("[_bg_src]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[_bg]")
             fc.append("[_fg_src]scale=1080:-2:flags=lanczos,setsar=1[_fg_scaled]")
             fc.append(f"[_bg][_fg_scaled]overlay=(W-w)/2:(H-h)/2{subtitle_chain}{vsub_label}")
         elif icon_idx is not None:
@@ -418,15 +427,24 @@ def main() -> None:
         if icon_idx is not None:
             # Scale the icon to a reasonable size and label it as _icon.
             fc.append(f"[{icon_idx}:v]scale=130:130[_icon]")
+            text_y1 = OVERLAY_TOP_MARGIN + 2
+            text_y2 = OVERLAY_TOP_MARGIN + 64
+            
+            # Center the whole group (Icon + Stacked Text)
+            # Icon (130px) + Gap (30px) + Text (est. 340px) = ~500px total width
+            # Offset left from center by ~250px
+            icon_x = "(W/2)-250"
+            text_x = "(W/2)-90"
+            
             overlay_chain = (
-                f"[_vsub][_icon]overlay=20:{OVERLAY_TOP_MARGIN},"
+                f"[_vsub][_icon]overlay={icon_x}:{OVERLAY_TOP_MARGIN},"
                 f"drawtext=text='{escaped_text_top}':fontsize=56:fontcolor=white"
-                f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
+                f":x={text_x}:y={text_y1}:borderw=3:bordercolor=black"
             )
             if OVERLAY_SECOND_TEXT.strip():
                 overlay_chain += (
                     f",drawtext=text='{escaped_text_bottom}':fontsize=56:fontcolor=white"
-                    f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 56}:borderw=3:bordercolor=black"
+                    f":x={text_x}:y={text_y2}:borderw=3:bordercolor=black"
                 )
             overlay_chain += "[vout]"
             fc.append(overlay_chain)

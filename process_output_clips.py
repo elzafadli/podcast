@@ -79,7 +79,7 @@ def process_clip(clip_num: int, hook_text: str, output_dir: Path) -> None:
     OVERLAY_ICON = Path(r"icon\podcast.png")
     OVERLAY_TEXT = "SUMBER"
     OVERLAY_SECOND_TEXT = "RADITYA DIKA"
-    OVERLAY_TOP_MARGIN = 56
+    OVERLAY_TOP_MARGIN = 140
     INTRO_FREEZE_SECONDS = 4.0
     
     if not INPUT_CLIP.exists():
@@ -155,15 +155,22 @@ def process_clip(clip_num: int, hook_text: str, output_dir: Path) -> None:
         
         fc.append(f"[0:v]{video_filter}[_vsub]")
         fc.append(f"[{icon_idx}:v]scale=130:130[_icon]")
+        
+        # Center the whole group (Icon + Stacked Text)
+        # Icon (130px) + Gap (30px) + Text (est. 340px) = ~500px total width
+        # Offset left from center by ~250px
+        icon_x = "(W/2)-250"
+        text_x = "(W/2)-90"
+        
         overlay_chain = (
-            f"[_vsub][_icon]overlay=20:{OVERLAY_TOP_MARGIN},"
+            f"[_vsub][_icon]overlay={icon_x}:{OVERLAY_TOP_MARGIN},"
             f"drawtext=text='{escaped_text_top}':fontsize=56:fontcolor=white"
-            f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
+            f":x={text_x}:y={OVERLAY_TOP_MARGIN + 2}:borderw=3:bordercolor=black"
         )
         if OVERLAY_SECOND_TEXT.strip():
             overlay_chain += (
                 f",drawtext=text='{escaped_text_bottom}':fontsize=56:fontcolor=white"
-                f":x=(w-text_w)/2:y={OVERLAY_TOP_MARGIN + 56}:borderw=3:bordercolor=black"
+                f":x={text_x}:y={OVERLAY_TOP_MARGIN + 64}:borderw=3:bordercolor=black"
             )
         overlay_chain += "[vout]"
         fc.append(overlay_chain)
