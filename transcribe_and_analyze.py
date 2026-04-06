@@ -5,9 +5,45 @@ Run transcription and automatically analyze for best short-form moments.
 """
 
 import sys
+import subprocess
 from pathlib import Path
 from transcribe import setup_whisper, transcribe
-from analyze_shorts import extract_segments, find_best_moments, print_results, TOP_N_MOMENTS
+from analyze_shorts import (
+    extract_segments,
+    find_best_moments,
+    parse_timestamp,
+    print_results,
+    TOP_N_MOMENTS,
+)
+
+
+MAX_ALLOWED_DURATION_SECONDS = 60.0
+
+
+def _get_media_duration_seconds(media_file: str) -> float | None:
+    """Return media duration using ffprobe when available, otherwise None."""
+    ffprobe_cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        media_file,
+    ]
+
+    try:
+        result = subprocess.run(
+            ffprobe_cmd,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        output = result.stdout.strip()
+        return float(output) if output else None
+    except (subprocess.SubprocessError, ValueError, FileNotFoundError):
+        return None
 
 
 def transcribe_and_analyze(media_file: str, output_transcript: str = None):
@@ -18,6 +54,22 @@ def transcribe_and_analyze(media_file: str, output_transcript: str = None):
         media_file: Path to audio or video file
         output_transcript: Optional custom transcript output path
     """
+    media_path = Path(media_file).expanduser()
+    if not media_path.exists() or not media_path.is_file():
+        raise FileNotFoundError(
+            f"Media file not found or not a file: {media_file}\n"
+            "Tip (Windows): wrap absolute paths with quotes, for example \"C:\\path\\to\\audio.mp3\""
+        )
+
+    # Normalize path for downstream calls and output logs.
+    media_file = str(media_path)
+
+    media_duration = _get_media_duration_seconds(media_file)
+    if media_duration is not None and media_duration > MAX_ALLOWED_DURATION_SECONDS:
+        raise ValueError(
+            f"Media duration is {media_duration:.1f}s. Maximum allowed is {MAX_ALLOWED_DURATION_SECONDS:.0f}s."
+        )
+
     print("\n" + "="*80)
     print("🎬 TRANSCRIBE & ANALYZE SHORTS WORKFLOW")
     print("="*80)
@@ -45,8 +97,26 @@ def transcribe_and_analyze(media_file: str, output_transcript: str = None):
     try:
         segments = extract_segments(transcript_file)
         print(f"✓ Found {len(segments)} segments")
+
+        if segments:
+            transcript_start = min(parse_timestamp(start) for start, _, _ in segments)
+            transcript_end = max(parse_timestamp(end) for _, end, _ in segments)
+            transcript_duration = transcript_end - transcript_start
+            if transcript_duration > MAX_ALLOWED_DURATION_SECONDS:
+                raise ValueError(
+                    f"Transcript duration is {transcript_duration:.1f}s. Maximum allowed is {MAX_ALLOWED_DURATION_SECONDS:.0f}s."
+                )
         
         best_moments = find_best_moments(segments, top_n=TOP_N_MOMENTS)
+        best_moments = [
+            moment
+            for moment in best_moments
+            if moment.duration_sec <= MAX_ALLOWED_DURATION_SECONDS
+        ]
+
+        if not best_moments:
+            raise ValueError("No moments found with duration <= 60s.")
+
         print_results(best_moments)
         
         # Save results
@@ -84,5 +154,9 @@ if __name__ == "__main__":
     
     media_file = sys.argv[1]
     output_transcript = sys.argv[2] if len(sys.argv) > 2 else None
-    
-    transcribe_and_analyze(media_file, output_transcript)
+
+    try:
+        transcribe_and_analyze(media_file, output_transcript)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"❌ {e}")
+        sys.exit(2)

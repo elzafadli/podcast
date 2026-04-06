@@ -5,9 +5,27 @@ Runs transcription locally using CPU inference
 """
 
 from pathlib import Path
+import sys
+from builtins import print as _builtin_print
 from faster_whisper import BatchedInferencePipeline, WhisperModel
 
 FORCED_LANGUAGE = "id"
+
+
+def print(*args, **kwargs):
+    """Print safely on consoles with limited encodings (e.g. cp1252)."""
+    sep = kwargs.pop("sep", " ")
+    end = kwargs.pop("end", "\n")
+    file = kwargs.pop("file", sys.stdout)
+    flush = kwargs.pop("flush", False)
+
+    text = sep.join(str(arg) for arg in args)
+    encoding = getattr(file, "encoding", None) or "utf-8"
+    safe_text = text.encode(encoding, errors="replace").decode(
+        encoding,
+        errors="replace",
+    )
+    _builtin_print(safe_text, sep="", end=end, file=file, flush=flush, **kwargs)
 
 
 def format_timecode(seconds: float) -> str:
@@ -18,17 +36,13 @@ def format_timecode(seconds: float) -> str:
     secs, millis = divmod(rem, 1000)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
 
-def setup_whisper():
+def setup_whisper(model_size="medium"):
     """Initialize Faster-Whisper model for CPU"""
     print("🚀 Initializing Faster-Whisper on CPU...")
     
     # Set device to CPU
     device = "cuda"
     compute_type = "float16"  # Use float16 for better performance on newer GPUs
-    
-    # Load the medium model (use "base" for lighter weight)
-    # Available models: tiny, base, small, medium, large
-    model_size = "medium"
     
     try:
         base_model = WhisperModel(
@@ -178,20 +192,17 @@ def transcribe(model, audio_file: str, output_file: str = None):
         raise
 
 if __name__ == "__main__":
-    import sys
+    import argparse
+    
+    parser = argparse.ArgumentParser(description="Faster-Whisper Transcription Script")
+    parser.add_argument("audio_file", help="Path to the output or input audio file")
+    parser.add_argument("output_file", nargs="?", default=None, help="Path to the output transcript text file")
+    parser.add_argument("--high", action="store_true", help="Use high precision (large-v3) model")
+    
+    args = parser.parse_args()
     
     # Load model once
-    model = setup_whisper()
+    model = setup_whisper(model_size="large-v3" if args.high else "medium")
     
-    # Test with example usage
-    if len(sys.argv) > 1:
-        audio_file = sys.argv[1]
-        output_file = sys.argv[2] if len(sys.argv) > 2 else None
-        result = transcribe(model, audio_file, output_file=output_file)
-    else:
-        print("\n📌 Usage:")
-        print("   python transcribe.py <audio_file> [output_file]")
-        print("\n   Example:")
-        print("   python transcribe.py audio.mp3")
-        print("   python transcribe.py audio.mp3 my_notes.txt")
-        print("   python transcribe.py video.mp4")
+    # Run transcription
+    transcribe(model, args.audio_file, output_file=args.output_file)
