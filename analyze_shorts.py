@@ -8,6 +8,7 @@ import re
 import json
 import os
 import sys
+import argparse
 from pathlib import Path
 from typing import NamedTuple
 from urllib import error, request
@@ -46,6 +47,7 @@ HOOK_STYLE = "santai-komedi"
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2:2.5")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 OLLAMA_TIMEOUT_SECONDS = 45
+COMEDY_FOCUS = os.environ.get("COMEDY_FOCUS", "1") == "1"
 
 ID_STOPWORDS = {
     "yang", "dan", "di", "ke", "dari", "ini", "itu", "ya", "kan", "aja", "juga",
@@ -53,6 +55,22 @@ ID_STOPWORDS = {
     "kalau", "kalo", "jadi", "lagi", "masih", "sama", "banget", "kayak", "dengan",
     "untuk", "lebih", "bisa", "ada", "apa", "sih", "tuh", "gue", "gua", "lo", "lu",
 }
+
+COMEDY_TERMS = {
+    "lucu", "komedi", "humor", "kocak", "ngakak", "ketawa", "garing", "receh",
+    "joke", "jokes", "jokesnya", "becanda", "ngelawak", "lawak", "goblok", "tolol",
+    "anjing", "bangsat", "babi", "wkwk", "wkwkwk", "awokwok", "haha", "hahaha",
+    "konyol", "absurd", "satir", "sarkas", "roasting", "ngegas", "bacot",
+}
+
+COMEDY_PATTERNS = [
+    r"\b(ha){2,}\b",
+    r"\bwk{2,}\b",
+    r"\bwkwk+\b",
+    r"\bawokwok\b",
+    r"\bketawa\b",
+    r"\bngakak\b",
+]
 
 
 class VideoMoment(NamedTuple):
@@ -76,6 +94,37 @@ def _keyword_overlap_ratio(candidate: str, source_text: str) -> float:
         return 0.0
     overlap = candidate_words.intersection(source_words)
     return len(overlap) / max(1, len(candidate_words))
+
+
+def _comedy_signal_score(text: str) -> float:
+    """Measure how strongly text indicates a funny/comedic moment."""
+    text_lower = text.lower()
+    words = re.findall(r"[a-zA-Z0-9]+", text_lower)
+
+    term_hits = sum(1 for term in COMEDY_TERMS if term in text_lower)
+    pattern_hits = sum(1 for pattern in COMEDY_PATTERNS if re.search(pattern, text_lower))
+    punctuation_boost = 1.0 if "!" in text or "?" in text else 0.0
+
+    # Banter/dialog markers frequently appear in funny podcast clips.
+    banter_markers = ["terus", "trus", "pas", "abis", "gue bilang", "dia bilang", "terus dia"]
+    banter_hits = sum(1 for marker in banter_markers if marker in text_lower)
+
+    short_dense_bonus = 0.0
+    if 20 <= len(words) <= 110 and (term_hits + pattern_hits) >= 2:
+        short_dense_bonus = 1.2
+
+    score = (
+        min(5.0, term_hits * 1.1)
+        + min(3.0, pattern_hits * 1.4)
+        + min(1.6, banter_hits * 0.4)
+        + punctuation_boost
+        + short_dense_bonus
+    )
+    return min(10.0, score)
+
+
+def _is_comedy_moment(text: str, threshold: float = 2.5) -> bool:
+    return _comedy_signal_score(text) >= threshold
 
 
 def _contextual_fallback_hook(text: str, max_words: int, style: str = "serius-motivasi") -> str:
@@ -219,7 +268,6 @@ def _heuristic_score_moment(text: str) -> float:
         "ngakak",
         "ketawa",
     ]
-    comedy_terms = ["lucu", "komedi", "humor", "kocak", "ngakak", "ketawa", "joke", "jokes", "receh"]
     gaming_terms = ["war", "rage", "goblok", "babi", "anjing", "bangsat", "bantai", "rata", "clutch", "sendiri", "epic", "mati", "ampun", "bacot", "tolol", "savage", "maniac"]
     
     text_lower = text.lower()
@@ -247,11 +295,11 @@ def _heuristic_score_moment(text: str) -> float:
     if "begini" in text_lower or "gitu" in text_lower or "gak" in text_lower:
         score += 1.0
 
-    # Comedy / funny signal boost
-    comedy_count = sum(1 for term in comedy_terms if term in text_lower)
-    score += min(3.0, comedy_count * 1.5)
-    if re.search(r"\b(ha){2,}\b|\bwkwk+\b|\bawokwok\b", text_lower):
-        score += 1.5
+    # Strong comedy boost for podcast moments that are likely to be funny.
+    comedy_signal = _comedy_signal_score(text)
+    score += comedy_signal * 0.9
+    if COMEDY_FOCUS and comedy_signal < 1.8:
+        score -= 1.2
     
     return score
 
@@ -262,11 +310,12 @@ def score_moment(text: str) -> float:
     Falls back to heuristic scoring if the model is unavailable.
     """
     prompt = (
-        "Kamu menilai seberapa layak sebuah potongan transcript jadi short video. "
+        "Kamu menilai seberapa layak sebuah potongan transcript jadi short video podcast. "
         "Beri skor numerik 0 sampai 10 saja (boleh desimal), tanpa kata lain.\n\n"
-        "Kriteria utama: hook kuat, emosi, storytelling, relevansi, mudah dipahami cepat, "
-        "dan nilai plus jika ada unsur comedy/lucu, rage, marah, moment epic, war (perang), "
-        "atau clutch memukau khas gaming.\n\n"
+        "FOKUS UTAMA: moment lucu/komedi/ngakak. "
+        "Prioritaskan punchline, banter spontan, roasting, reaksi kocak, dan momen yang bikin penonton ketawa cepat. "
+        "Jika tidak ada unsur lucu yang kuat, turunkan skor.\n\n"
+        "Kriteria tambahan: hook kuat di awal, emosi, storytelling ringkas, dan relevansi.\n\n"
         f"Transcript:\n{text[:1800]}"
     )
     payload = {
@@ -351,6 +400,7 @@ def _build_candidate_windows(
             )
             continuity_bonus = min(1.5, (segment_count - 1) * 0.35)
             combined_text = " ".join(combined_text_parts)
+            comedy_bonus = min(3.5, _comedy_signal_score(combined_text) * 0.55)
 
             candidates.append({
                 "start": first_segment["start"],
@@ -358,7 +408,7 @@ def _build_candidate_windows(
                 "text": combined_text,
                 "duration": duration,
                 "segment_count": segment_count,
-                "score": avg_segment_score + duration_bonus + continuity_bonus,
+                "score": avg_segment_score + duration_bonus + continuity_bonus + comedy_bonus,
             })
 
     return candidates
@@ -398,8 +448,14 @@ def find_best_moments(segments: list[tuple[str, str, str]], top_n: int = TOP_N_M
         reverse=True,
     )
 
+    prioritized_candidates = refined_candidates
+    if COMEDY_FOCUS:
+        comedy_first = [m for m in refined_candidates if _is_comedy_moment(m["text"])]
+        non_comedy = [m for m in refined_candidates if not _is_comedy_moment(m["text"])]
+        prioritized_candidates = comedy_first + non_comedy
+
     selected_moments = []
-    for moment in refined_candidates:
+    for moment in prioritized_candidates:
         if any(_moments_overlap(moment, selected) for selected in selected_moments):
             continue
         selected_moments.append(moment)
@@ -449,21 +505,36 @@ def print_results(moments: list[VideoMoment]):
 
 
 if __name__ == "__main__":
-    import sys
-    
+    parser = argparse.ArgumentParser(
+        description="Analyze a transcript and find the top short-form moments."
+    )
+    parser.add_argument(
+        "transcript_file",
+        nargs="?",
+        default="temp_transcript.txt",
+        help="Path to the transcript file to analyze.",
+    )
+    parser.add_argument(
+        "--top-n",
+        type=int,
+        default=TOP_N_MOMENTS,
+        help="Number of top moments to extract.",
+    )
+
+    args = parser.parse_args()
+
     # Default to temp_transcript.txt if it exists, otherwise use the sample file
-    transcript_file = "temp_transcript.txt"
+    transcript_file = args.transcript_file
     if not Path(transcript_file).exists():
         transcript_file = r"downloads\audio\Kalau Lo Lagi BURNOUT, Coba Dengerin Ini! [xEah8NzNrGQ].transcript.txt"
-    
-    if len(sys.argv) > 1:
-        transcript_file = sys.argv[1]
+
+    top_n_moments = args.top_n if args.top_n > 0 else TOP_N_MOMENTS
     
     try:
         if not Path(transcript_file).exists():
             print(f"❌ Error: Transcript file not found: {transcript_file}")
             print(f"\n📌 Please provide a valid transcript file:")
-            print(f"   python analyze_shorts.py <transcript_file>")
+            print(f"   python analyze_shorts.py <transcript_file> [--top-n N]")
             sys.exit(1)
         
         print("📖 Reading transcript...")
@@ -471,7 +542,7 @@ if __name__ == "__main__":
         print(f"✓ Found {len(segments)} segments")
         
         print("🔍 Analyzing moments...")
-        best_moments = find_best_moments(segments, top_n=TOP_N_MOMENTS)
+        best_moments = find_best_moments(segments, top_n=top_n_moments)
         
         print_results(best_moments)
         
